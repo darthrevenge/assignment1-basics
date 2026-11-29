@@ -7,9 +7,9 @@ from typing import overload, override
 import einops
 import jaxtyping as jt
 import torch
-from torch.optim.optimizer import ParamsT
 from beartype import beartype as typechecker
 from torch import Tensor, nn
+from torch.optim.optimizer import ParamsT
 
 
 class Linear(nn.Module):

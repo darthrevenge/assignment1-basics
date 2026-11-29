@@ -1,3 +1,9 @@
+# checkpoints and logs
+checkpoints/
+wandb/
+data/
+out/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
