@@ -19,6 +19,9 @@ dependencies = [
     "wandb>=0.25",
     "ty>=0.0.26",
     "ruff>=0.15.8",
+    "tyro>=1.0.17",
+    "py-spy>=0.4.4",
+    "beartype>=0.23.1",
 ]
 
 [build-system]
@@ -45,6 +48,14 @@ line-length = 120
 # Also ignore `E402` in all `__init__.py` files.
 "__init__.py" = ["E402", "F401", "F403", "E501"]
 
+[dependency-groups]
+dev = [
+    "lint>=1.2.1",
+    "ruff>=0.15.8",
+    "ty>=0.0.26",
+]
+
 [tool.ruff.lint]
-extend-select = ["UP"]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["F722"]
+fixable = ["ALL"]

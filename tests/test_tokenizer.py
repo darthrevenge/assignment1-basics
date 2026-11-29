@@ -424,7 +424,11 @@ def test_encode_iterable_memory_usage():
     )
     with open(FIXTURES_PATH / "tinystories_sample_5M.txt") as f:
         ids = []
+        i = 0
         for _id in _encode_iterable(tokenizer, f):
+            i += 1
+            if i % 100000 == 0:
+                print(f"{i} tokens processed")
             ids.append(_id)
 
 
