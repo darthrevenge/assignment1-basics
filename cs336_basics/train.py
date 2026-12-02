@@ -35,6 +35,7 @@ class TrainConfig:
     eval_every_steps: int | float = 0.02
     # eval_every_steps can be int or float as a fraction of num_steps, defaults to 0.02 of num_steps
 
+    eval_batch_size: int = 32
     eval_batches: int = 16
     wandb_log_steps: int = 200
     device: str = "cuda:0"
@@ -143,6 +144,8 @@ def main(cfg: Config) -> None:
         device=torch.device(cfg.train.device),
         dtype=torch.float32,
     ).to(torch.device(cfg.train.device))
+    model = torch.compile(model)
+    cross_entropy = torch.compile(module.cross_entropy)
 
     if cfg.optimizer.apply_weight_decay_on_rmsnorm:
         parameters = model.parameters()
@@ -162,6 +165,7 @@ def main(cfg: Config) -> None:
         betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
         weight_decay=cfg.optimizer.weight_decay,
     )
+    compiled_step = torch.compile(optimizer.step)
     train_data = np.memmap(cfg.data.train_path, dtype=np.uint16, mode="r")
     eval_data = np.memmap(cfg.data.eval_path, dtype=np.uint16, mode="r")
 
@@ -183,7 +187,7 @@ def main(cfg: Config) -> None:
             eval_loss = torch.zeros((), device=cfg.train.device)
             for _ in range(cfg.train.eval_batches):
                 inputs, targets = data_loader.get_batch(
-                    eval_data, cfg.train.batch_size, cfg.model.context_length, cfg.train.device
+                    eval_data, cfg.train.eval_batch_size, cfg.model.context_length, cfg.train.device
                 )
                 with torch.autocast(
                     device_type=torch.device(cfg.train.device).type,
@@ -191,11 +195,12 @@ def main(cfg: Config) -> None:
                     enabled=cfg.train.dtype == "bfloat16",
                 ):
                     logits = model(inputs)
-                    eval_loss += module.cross_entropy(logits, targets)
+                    eval_loss += cross_entropy(logits, targets)
             wandb.log(
                 {
                     "eval/loss": eval_loss.item() / cfg.train.eval_batches,
                     "perf/time_m": (datetime.datetime.now() - start_time).total_seconds() / 60.0,
+                    "train/total_token_processed" : step * cfg.train.batch_size * cfg.model.context_length,
                 },
                 step=step,
             )
@@ -206,7 +211,7 @@ def main(cfg: Config) -> None:
     for step in range(1, cfg.train.num_steps + 1):
         lr = module.get_lr(step, cfg.train.min_lr, cfg.train.max_lr, cfg.train.warmup_steps, cfg.train.decay_steps)
         for group in optimizer.param_groups:
-            group["lr"] = lr
+            group["lr"].fill_(lr)
 
         optimizer.zero_grad()
         inputs, targets = data_loader.get_batch(
@@ -216,17 +221,18 @@ def main(cfg: Config) -> None:
             device_type=torch.device(cfg.train.device).type, dtype=torch.bfloat16, enabled=cfg.train.dtype == "bfloat16"
         ):
             logits = model(inputs)
-            train_loss = module.cross_entropy(logits, targets)
+            train_loss = cross_entropy(logits, targets)
         train_loss.backward()
         if cfg.train.clip_grad_norm is not None:
             module.clip_gradients(model.parameters(), max_l2_norm=cfg.train.clip_grad_norm)
-        optimizer.step()
+        compiled_step()
 
         if step % cfg.train.wandb_log_steps == 0:
             wandb.log(
                 {
                     "train/loss": train_loss.item(),
                     "train/lr": lr,
+                    "train/total_token_processed" : step * cfg.train.batch_size * cfg.model.context_length,
                     "perf/time_m": (datetime.datetime.now() - start_time).total_seconds() / 60.0,
                 },
                 step=step,

@@ -24,7 +24,7 @@ class Linear(nn.Module):
         _ = nn.init.trunc_normal_(self.weight, std=std, a=-3 * std, b=3 * std)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(self, x: jt.Float[torch.Tensor, "... in"]) -> jt.Float[torch.Tensor, "... out"]:
         return x @ self.weight.T
 
@@ -50,7 +50,7 @@ class Embedding(nn.Module):
         _ = nn.init.trunc_normal_(self.weight, std=std, a=-3 * std, b=3 * std)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(self, token_ids: jt.Integer[torch.Tensor, "..."]) -> jt.Float[torch.Tensor, "... embedding_dim"]:
         return self.weight[token_ids]
 
@@ -72,7 +72,7 @@ class RMSNorm(nn.Module):
         self.d_model = d_model
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(self, x: jt.Float[torch.Tensor, "... d_model"]) -> jt.Float[torch.Tensor, "... d_model"]:
         dtype = x.dtype
         x = x.to(torch.float32)
@@ -134,7 +134,7 @@ class SwiGLU(nn.Module):
         _ = nn.init.trunc_normal_(self.w3, std=std, a=-3 * std, b=3 * std)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(self, x: jt.Float[torch.Tensor, "... d_model"]) -> jt.Float[torch.Tensor, "... d_model"]:
         w1x = einops.einsum(self.w1, x, "d_ff d_model, ... d_model -> ... d_ff")
         w3x = einops.einsum(self.w3, x, "d_ff d_model, ... d_model -> ... d_ff")
@@ -172,7 +172,7 @@ class RoPE(nn.Module):
         self.register_buffer("cos", torch.cos(thetas), persistent=False)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(
         self, x: jt.Float[torch.Tensor, "... seq_len d_k"], token_positions: jt.Integer[torch.Tensor, "... seq_len"]
     ) -> jt.Float[torch.Tensor, "... seq_len d_k"]:
@@ -196,7 +196,7 @@ def softmax(x: jt.Float[torch.Tensor, "..."], dim=-1) -> jt.Float[torch.Tensor, 
     return exp / exp.sum(dim=dim, keepdim=True)
 
 
-@jt.jaxtyped(typechecker=typechecker)
+#@jt.jaxtyped(typechecker=typechecker)
 def scaled_dot_product_attention(
     q: jt.Float[torch.Tensor, "... query_len d_k"],
     k: jt.Float[torch.Tensor, "... seq_len d_k"],
@@ -237,7 +237,7 @@ class MultiHeadSelfAttention(nn.Module):
         self.rope = rope
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(
         self,
         x: jt.Float[torch.Tensor, "... seq_len d_model"],
@@ -299,7 +299,7 @@ class TransformerBlock(nn.Module):
         self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(self, x: jt.Float[torch.Tensor, "... d_model"]) -> jt.Float[torch.Tensor, "... d_model"]:
         x_orig = x
         x = self.ln1(x)
@@ -337,10 +337,10 @@ class TransformerLM(nn.Module):
             TransformerBlock(d_model, num_heads, d_ff, device, dtype, self.rope) for _ in range(num_layers)
         )
         self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)
-        self.lm_head = Linear(d_model, vocab_size)
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)
 
     @override
-    @jt.jaxtyped(typechecker=typechecker)
+    #@jt.jaxtyped(typechecker=typechecker)
     def forward(
         self, in_indices: jt.Int[torch.Tensor, " batch_size sequence_length"]
     ) -> jt.Float[torch.Tensor, " batch_size sequence_length vocab_size"]:
@@ -359,7 +359,7 @@ class TransformerLM(nn.Module):
         ) -> jt.Float[torch.Tensor, " batch_size sequence_length vocab_size"]: ...
 
 
-@jt.jaxtyped(typechecker=typechecker)
+#@jt.jaxtyped(typechecker=typechecker)
 def cross_entropy(
     logits: jt.Float[torch.Tensor, "... num_classes"], targets: jt.Int[torch.Tensor, "..."]
 ) -> jt.Float[torch.Tensor, ""]:
@@ -405,11 +405,16 @@ class AdamW(torch.optim.Optimizer):
         defaults = {"lr": lr, "betas": betas, "weight_decay": weight_decay, "eps": eps}
         super().__init__(params, defaults)
 
+        for group in self.param_groups:
+            if not isinstance(group["lr"], torch.Tensor):
+                group["lr"] = torch.tensor(group["lr"], dtype=torch.float32, device=group["params"][0].device)
+
     @overload
     def step(self, closure: None = None) -> None: ...
     @overload
     def step(self, closure: Callable[[], float]) -> float: ...
     @override
+    @torch.no_grad()
     def step(self, closure: Callable[[], float] | None = None) -> float | None:
         loss = None if closure is None else closure()
         for group in self.param_groups:
@@ -420,19 +425,22 @@ class AdamW(torch.optim.Optimizer):
             for p in group["params"]:
                 if p.grad is None:
                     continue
+                grad = p.grad # Get the gradient of loss with respect to p.
                 state = self.state[p]  # Get state associated with p.
-                m = state.get("m", torch.zeros_like(p))
-                v = state.get("v", torch.zeros_like(p))
-                t = state.get("t", 1)
-                grad = p.grad.data  # Get the gradient of loss with respect to p.
-                alpha_t = lr * math.sqrt(1 - beta2**t) / (1 - beta1**t)
-                p.data -= lr * weight_decay * p.data  # Apply weight decay
-                m = beta1 * m + (1 - beta1) * grad
-                v = beta2 * v + (1 - beta2) * grad**2
-                p.data -= alpha_t * m / (torch.sqrt(v) + eps)
-                state["m"] = m
-                state["v"] = v
-                state["t"] = t + 1  # Increment iteration number
+                if len(state) == 0:
+                    state['m'] = torch.zeros_like(p)
+                    state['v'] = torch.zeros_like(p)
+                    state['t'] = torch.zeros((), dtype=torch.float32, device=p.device)
+                m = state['m']
+                v = state['v']
+                t = state['t']
+                t.add_(1)
+
+                p.mul_(1.0 - lr * weight_decay)  # Apply weight decay
+                m.mul_(beta1).add_(grad, alpha=(1-beta1))
+                v.mul_(beta2).addcmul_(grad, grad, value=(1-beta2))
+                alpha_t = lr * torch.sqrt(1 - beta2**t) / (1 - beta1**t)
+                p.sub_(alpha_t * m / (torch.sqrt(v) + eps))
         return loss
 
 
@@ -469,16 +477,18 @@ def save_checkpoint(
     iteration: int,
     out: str | os.PathLike | typing.BinaryIO | typing.IO[bytes],
 ) -> None:
-    dict = {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "iteration": iteration}
+    raw_model = getattr(model, "_orig_mod", model)
+    dict = {"model": raw_model.state_dict(), "optimizer": optimizer.state_dict(), "iteration": iteration}
     torch.save(dict, out)
 
 
 def load_checkpoint(
     src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes],
     model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
+    optimizer: torch.optim.Optimizer | None,
 ) -> int:
     dict = torch.load(src)
     model.load_state_dict(dict["model"])
-    optimizer.load_state_dict(dict["optimizer"])
+    if optimizer is not None:
+        optimizer.load_state_dict(dict["optimizer"])
     return dict["iteration"]
